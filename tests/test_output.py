@@ -17,6 +17,7 @@ from httpie.cli.argtypes import (
     parse_format_options,
 )
 from httpie.cli.definition import parser
+from httpie.context import LogLevel
 from httpie.encoding import UTF8
 from httpie.output.formatters.colors import get_lexer, PIE_STYLE_NAMES, BUNDLED_STYLES
 from httpie.status import ExitStatus
@@ -61,35 +62,46 @@ class TestQuietFlag:
         assert r == ''
         assert r.stderr == ''
 
-    def test_quiet_with_check_status_non_zero(self, httpbin):
+    @pytest.mark.parametrize('stdout_isatty', [True, False])
+    @pytest.mark.parametrize('quiet_flags', QUIET_SCENARIOS)
+    def test_quiet_with_check_status_non_zero(self, httpbin, quiet_flags, stdout_isatty):
         r = http(
-            '--quiet', '--check-status', httpbin + '/status/500',
+            *quiet_flags, '--check-status', httpbin + '/status/500',
             tolerate_error_exit_status=True,
+            env=MockEnvironment(stdout_isatty=stdout_isatty),
         )
-        assert 'http: warning: HTTP 500' in r.stderr
+        assert r.exit_status == ExitStatus.ERROR_HTTP_5XX
+        assert not r
+        if quiet_flags in (('--quiet',), ('-q',)):
+            assert 'http: warning: HTTP 500' in r.stderr
+        else:
+            assert not r.stderr
 
-    def test_quiet_with_check_status_non_zero_pipe(self, httpbin):
-        r = http(
-            '--quiet', '--check-status', httpbin + '/status/500',
-            tolerate_error_exit_status=True,
-            env=MockEnvironment(stdout_isatty=False)
-        )
-        assert 'http: warning: HTTP 500' in r.stderr
+    @mock.patch('httpie.core.program')
+    @pytest.mark.parametrize('stdout_isatty', [True, False])
+    @pytest.mark.parametrize('level', list(LogLevel))
+    @pytest.mark.parametrize('quiet_flags, hidden_levels', [
+        ((), ()),
+        (('-q',), (LogLevel.INFO,)),
+        (('-qq',), (LogLevel.INFO, LogLevel.WARNING)),
+        (('-qqq',), (LogLevel.INFO, LogLevel.WARNING)),
+    ])
+    def test_quiet_log_levels(self, program, quiet_flags, hidden_levels, level, stdout_isatty):
+        def log_and_run(args, env):
+            env.log_error('quiet log message', level=level)
+            return ExitStatus.SUCCESS
 
-    def test_quiet_quiet_with_check_status_non_zero(self, httpbin):
+        program.side_effect = log_and_run
         r = http(
-            '--quiet', '--quiet', '--check-status', httpbin + '/status/500',
-            tolerate_error_exit_status=True,
+            *quiet_flags, DUMMY_URL,
+            env=MockEnvironment(stdout_isatty=stdout_isatty),
         )
-        assert not r.stderr
-
-    def test_quiet_quiet_with_check_status_non_zero_pipe(self, httpbin):
-        r = http(
-            '--quiet', '--quiet', '--check-status', httpbin + '/status/500',
-            tolerate_error_exit_status=True,
-            env=MockEnvironment(stdout_isatty=False)
-        )
-        assert 'http: warning: HTTP 500' in r.stderr
+        assert r.exit_status == ExitStatus.SUCCESS
+        assert not r
+        if level in hidden_levels:
+            assert not r.stderr
+        else:
+            assert f'http: {level.value}: quiet log message' in r.stderr
 
     @mock.patch('httpie.core.program')
     @pytest.mark.parametrize('flags, expected_warnings', [
